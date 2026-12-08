@@ -7,7 +7,7 @@ Automated, reproducible GitHub Actions builds of stripped **Godot `4.7.2-stable`
 - **Single rendering backend:** Metal only (`metal=yes`, `vulkan=no`, `opengl3=no`), with `$moltenvk_*` placeholders removed from `godot_apple_embedded.xcodeproj/project.pbxproj` and no `MoltenVK.xcframework` bundled.
 - **Aggressive static stripping (`custom.py`):**
   - `optimize=size_extra` (`-Os` + `SIZE_EXTRA`), `lto=none` (standard Mach-O objects for full cross-Xcode portability and fast Xcode linking)
-  - Disabled subsystems: 2D/3D physics, 2D/3D navigation, XR, SDL3 gamepad driver, AccessKit, advanced desktop GUI controls, deprecated APIs, `minizip`, `brotli`, `override.cfg`
+  - Disabled subsystems: 2D/3D physics, 2D/3D navigation, XR, SDL3 gamepad driver, AccessKit, advanced desktop GUI controls, `minizip`, `brotli`, `override.cfg` (`deprecated=yes` is intentionally retained for full API/ABI parity with official Godot builds at negligible binary size cost)
   - Module whitelist (`modules_enabled_by_default=no`): `gdscript`, `glslang`, `webp`, `ogg`, `vorbis`, `freetype`, `text_server_fb`
 - **Engine patches (`patches/`):**
   1. `0001-pr124630-ios-splash-scale.patch` — Backports [godotengine/godot#124630](https://github.com/godotengine/godot/pull/124630) (`ac86f62811d1b8e209e5b3fb3fc1679f4d226d9e`), fixing the 1× upscaled iOS boot splash bug (`#124578`).

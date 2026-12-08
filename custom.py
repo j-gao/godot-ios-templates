@@ -9,7 +9,9 @@ metal = "yes"
 vulkan = "no"
 opengl3 = "no"
 
-deprecated = "no"
+# Keep deprecated APIs enabled so GDScript and GDExtension APIs match the
+# official macOS Godot editor used in development/testing (~0.1 MB cost).
+deprecated = "yes"
 minizip = "no"
 brotli = "no"
 sdl = "no"
