@@ -1,0 +1,43 @@
+# Keep GDTMetalLayer behind godotLoadingOverlay and defer overlay removal
+# until after the first native-scale frame presents (~34 ms after drawView).
+diff --git a/drivers/apple_embedded/godot_view_controller.mm b/drivers/apple_embedded/godot_view_controller.mm
+index a1866bc..04623ea 100644
+--- a/drivers/apple_embedded/godot_view_controller.mm
++++ b/drivers/apple_embedded/godot_view_controller.mm
+@@ -221,8 +221,21 @@ - (void)displayLoadingOverlay {
+ }
+ 
+ - (BOOL)godotViewFinishedSetup:(GDTView *)view {
+-	[self.godotLoadingOverlay removeFromSuperview];
+-	self.godotLoadingOverlay = nil;
++	__weak GDTViewController *weakSelf = self;
++	dispatch_async(dispatch_get_main_queue(), ^{
++		// Enqueued before renderOnView:, so this runs only after the first
++		// drawView (including cold Metal shader compilation) finishes.
++		// Wait two 60 Hz frame intervals (~34 ms) so the first native-scale
++		// drawable finishes GPU execution and presents before removing the overlay.
++		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(34 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
++			GDTViewController *strongSelf = weakSelf;
++			if (!strongSelf) {
++				return;
++			}
++			[strongSelf.godotLoadingOverlay removeFromSuperview];
++			strongSelf.godotLoadingOverlay = nil;
++		});
++	});
+ 
+ 	return YES;
+ }
+diff --git a/platform/ios/godot_view_ios.mm b/platform/ios/godot_view_ios.mm
+index 2de4ec3..df8c242 100644
+--- a/platform/ios/godot_view_ios.mm
++++ b/platform/ios/godot_view_ios.mm
+@@ -75,7 +75,7 @@ @implementation GDTViewIOS
+ 	layer.frame = self.bounds;
+ 	layer.contentsScale = self.contentScaleFactor;
+ 
+-	[self.layer addSublayer:layer];
++	[self.layer insertSublayer:layer atIndex:0];
+ 	self.renderingLayer = layer;
+ 
+ 	[layer initializeDisplayLayer];

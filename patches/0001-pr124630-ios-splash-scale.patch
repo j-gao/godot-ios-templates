@@ -1,0 +1,19 @@
+# Backport of godotengine/godot#124630 (ac86f62811d1b8e209e5b3fb3fc1679f4d226d9e)
+# Fixes 1x upscaled iOS boot splash (#124578) on Godot 4.7.2-stable.
+diff --git a/drivers/apple_embedded/display_server_apple_embedded.mm b/drivers/apple_embedded/display_server_apple_embedded.mm
+index fc116e4..ab0b6f4 100644
+--- a/drivers/apple_embedded/display_server_apple_embedded.mm
++++ b/drivers/apple_embedded/display_server_apple_embedded.mm
+@@ -137,7 +137,11 @@
+ 			return;
+ 		}
+ 
+-		Size2i size = Size2i(layer.bounds.size.width, layer.bounds.size.height) * screen_get_max_scale();
++		double scale = 1.0;
++#ifdef IOS_ENABLED
++		scale = [UIScreen mainScreen].scale;
++#endif
++		Size2i size = Size2i(layer.bounds.size.width, layer.bounds.size.height) * scale;
+ 		rendering_context->window_set_size(DisplayServerEnums::MAIN_WINDOW_ID, size.width, size.height);
+ 		rendering_context->window_set_vsync_mode(DisplayServerEnums::MAIN_WINDOW_ID, p_vsync_mode);
+ 

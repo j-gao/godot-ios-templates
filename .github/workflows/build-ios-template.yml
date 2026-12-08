@@ -1,0 +1,191 @@
+name: Build iOS Export Template
+
+on:
+  workflow_dispatch:
+    inputs:
+      godot_tag:
+        description: "Upstream Godot Git tag to build"
+        required: true
+        default: "4.7.2-stable"
+        type: string
+      release_tag:
+        description: "GitHub Release tag to publish (e.g. v4.7.2-1)"
+        required: true
+        default: "v4.7.2-1"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build iOS arm64 (${{ matrix.target }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        target:
+          - template_release
+          - template_debug
+    steps:
+      - name: Checkout template config
+        uses: actions/checkout@v4
+
+      - name: Print Xcode and CPU info
+        run: |
+          sw_vers
+          xcodebuild -version
+          sysctl -n hw.ncpu machdep.cpu.brand_string
+
+      - name: Install SCons in isolated venv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/scons-venv"
+          "$RUNNER_TEMP/scons-venv/bin/pip" install --quiet --upgrade pip scons
+          "$RUNNER_TEMP/scons-venv/bin/scons" --version
+
+      - name: Shallow-clone Godot ${{ inputs.godot_tag }}
+        run: |
+          git clone --depth 1 --branch "${{ inputs.godot_tag }}" \
+            https://github.com/godotengine/godot.git "$RUNNER_TEMP/godot"
+
+      - name: Apply patches and custom.py
+        run: |
+          cp custom.py "$RUNNER_TEMP/godot/custom.py"
+          for patch in patches/*.patch; do
+            echo "Applying $patch ..."
+            git -C "$RUNNER_TEMP/godot" apply --check "$GITHUB_WORKSPACE/$patch"
+            git -C "$RUNNER_TEMP/godot" apply "$GITHUB_WORKSPACE/$patch"
+          done
+          git -C "$RUNNER_TEMP/godot" status --short
+
+      - name: Compile libgodot (${{ matrix.target }})
+        run: |
+          GODOT_SRC="$RUNNER_TEMP/godot"
+          JOBS="$(sysctl -n hw.ncpu)"
+          "$RUNNER_TEMP/scons-venv/bin/scons" \
+            -C "$GODOT_SRC" \
+            -j"$JOBS" \
+            platform=ios \
+            arch=arm64 \
+            target="${{ matrix.target }}" \
+            debug_symbols=no \
+            warnings=no \
+            progress=no \
+            ccflags="-gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
+
+      - name: Verify built static library and line-table DWARF symbols
+        run: |
+          LIB="$RUNNER_TEMP/godot/bin/libgodot.ios.${{ matrix.target }}.arm64.a"
+          ls -lh "$LIB"
+          lipo -info "$LIB"
+          # Confirm -gline-tables-only emitted DWARF debug_line sections inside archive members.
+          if ! otool -l "$LIB" | grep -q "__debug_line"; then
+            echo "error: expected __debug_line DWARF sections in $LIB" >&2
+            exit 1
+          fi
+          echo "Verified __debug_line DWARF line-table sections in $LIB"
+
+      - name: Upload static library artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libgodot-${{ matrix.target }}
+          path: ${{ runner.temp }}/godot/bin/libgodot.ios.${{ matrix.target }}.arm64.a
+          retention-days: 7
+
+  package-and-release:
+    name: Package ios.zip & Publish Release
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout template config
+        uses: actions/checkout@v4
+
+      - name: Download compiled static libraries
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/libs
+
+      - name: Sparse-checkout Godot apple_embedded_xcode template
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch "${{ inputs.godot_tag }}" \
+            https://github.com/godotengine/godot.git "$RUNNER_TEMP/godot"
+          git -C "$RUNNER_TEMP/godot" sparse-checkout set misc/dist/apple_embedded_xcode
+
+      - name: Package ios.zip
+        run: |
+          GODOT_TAG="${{ inputs.godot_tag }}"
+          TEMPLATE_VERSION="${GODOT_TAG//-/.}"
+          chmod +x scripts/package-ios-template.sh
+          scripts/package-ios-template.sh \
+            "$RUNNER_TEMP/godot" \
+            "$RUNNER_TEMP/libs/libgodot-template_release/libgodot.ios.template_release.arm64.a" \
+            "$RUNNER_TEMP/libs/libgodot-template_debug/libgodot.ios.template_debug.arm64.a" \
+            "$RUNNER_TEMP/dist" \
+            "$TEMPLATE_VERSION"
+
+      - name: Inspect packaged ios.zip contents
+        run: |
+          ls -lh "$RUNNER_TEMP/dist"
+          unzip -l "$RUNNER_TEMP/dist/ios.zip" | head -n 45
+
+      - name: Upload packaged dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-template-${{ inputs.release_tag }}
+          path: ${{ runner.temp }}/dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REL_TAG="${{ inputs.release_tag }}"
+          GODOT_TAG="${{ inputs.godot_tag }}"
+          REL_SIZE="$(stat -f '%z' "$RUNNER_TEMP/libs/libgodot-template_release/libgodot.ios.template_release.arm64.a")"
+          DBG_SIZE="$(stat -f '%z' "$RUNNER_TEMP/libs/libgodot-template_debug/libgodot.ios.template_debug.arm64.a")"
+          ZIP_SIZE="$(stat -f '%z' "$RUNNER_TEMP/dist/ios.zip")"
+          XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')"
+          python3 - "$RUNNER_TEMP/release-notes.md" "$GODOT_TAG" "$ZIP_SIZE" "$REL_SIZE" "$DBG_SIZE" "$XCODE_VER" "$RUNNER_TEMP/dist/SHA512-SUMS.txt" <<'PY'
+          import sys
+          import textwrap
+          from pathlib import Path
+
+          out, godot_tag, zip_sz, rel_sz, dbg_sz, xcode_ver, sums_path = sys.argv[1:8]
+          sums = Path(sums_path).read_text(encoding="utf-8").strip()
+          mb = lambda b: f"{int(b) / (1024 * 1024):.2f} MiB ({b} bytes)"
+          notes = textwrap.dedent(f"""\
+              Custom stripped Godot `{godot_tag}` iOS `arm64` export template (Metal-only, no MoltenVK, `optimize=size_extra`, `lto=none`, `text_server_fb`, lightweight `-gline-tables-only` DWARF symbols).
+
+              ### Artifacts
+              - `ios.zip`: {mb(zip_sz)}
+              - `libgodot.ios.template_release.arm64.a`: {mb(rel_sz)}
+              - `libgodot.ios.template_debug.arm64.a`: {mb(dbg_sz)}
+              - Built with: `{xcode_ver}`
+
+              ### Patches Included
+              - `0001-pr124630-ios-splash-scale.patch` (upstream PR #124630 / #124578 fix)
+              - `0002-ios-loading-overlay-order.patch` (keep `GDTMetalLayer` behind `godotLoadingOverlay` until first frame presents)
+
+              ### SHA-512 Checksums
+              ```
+              """) + sums + "\n```\n"
+          Path(out).write_text(notes, encoding="utf-8")
+          PY
+
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" \
+              "$RUNNER_TEMP/dist/ios.zip" \
+              "$RUNNER_TEMP/dist/version.txt" \
+              "$RUNNER_TEMP/dist/SHA512-SUMS.txt" \
+              --clobber
+            gh release edit "$REL_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$REL_TAG" \
+              "$RUNNER_TEMP/dist/ios.zip" \
+              "$RUNNER_TEMP/dist/version.txt" \
+              "$RUNNER_TEMP/dist/SHA512-SUMS.txt" \
+              --title "Godot ${GODOT_TAG} Stripped iOS Template (${REL_TAG})" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

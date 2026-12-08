@@ -1,0 +1,31 @@
+# Custom Stripped Godot iOS Export Templates
+
+Automated, reproducible GitHub Actions builds of stripped **Godot `4.7.2-stable` iOS `arm64`** export templates (`ios.zip`) for native Metal 3D + 2D UI mobile apps.
+
+## What's Customized
+
+- **Single rendering backend:** Metal only (`metal=yes`, `vulkan=no`, `opengl3=no`), with `$moltenvk_*` placeholders removed from `godot_apple_embedded.xcodeproj/project.pbxproj` and no `MoltenVK.xcframework` bundled.
+- **Aggressive static stripping (`custom.py`):**
+  - `optimize=size_extra` (`-Os` + `SIZE_EXTRA`), `lto=none` (standard Mach-O objects for full cross-Xcode portability and fast Xcode linking)
+  - Disabled subsystems: 2D/3D physics, 2D/3D navigation, XR, SDL3 gamepad driver, AccessKit, advanced desktop GUI controls, deprecated APIs, `minizip`, `brotli`, `override.cfg`
+  - Module whitelist (`modules_enabled_by_default=no`): `gdscript`, `glslang`, `webp`, `ogg`, `vorbis`, `freetype`, `text_server_fb`
+- **Engine patches (`patches/`):**
+  1. `0001-pr124630-ios-splash-scale.patch` — Backports [godotengine/godot#124630](https://github.com/godotengine/godot/pull/124630) (`ac86f62811d1b8e209e5b3fb3fc1679f4d226d9e`), fixing the 1× upscaled iOS boot splash bug (`#124578`).
+  2. `0002-ios-loading-overlay-order.patch` — Inserts `GDTMetalLayer` at z-index `0` beneath `godotLoadingOverlay` and defers overlay removal until after the first native-scale frame presents (~34 ms after `drawView`), eliminating `@2x` storyboard-to-splash scale jumps without ObjC runtime swizzles.
+- **Lightweight line-table DWARF symbols:** Built with `-gdwarf-4 -gline-tables-only -ffile-prefix-map=...` so Xcode Archive emits symbolicated C++ engine frames (function name, relative path, line number) into `.xcarchive/dSYMs/*.dSYM` without bloating `.ipa` or `ios.zip`.
+- **Clean single-slice `ios-arm64` packaging:** Ships both `libgodot.ios.release.xcframework` and `libgodot.ios.debug.xcframework` (device `arm64` only, regenerated with `xcodebuild -create-xcframework`), omitting unused simulator/visionOS/camera slices.
+
+## Triggering a Build
+
+Run the **Build iOS Export Template** workflow manually via GitHub Actions (`workflow_dispatch`) with:
+- `godot_tag`: upstream Godot Git tag (default `4.7.2-stable`)
+- `release_tag`: GitHub Release tag to publish (e.g. `v4.7.2-1`)
+
+Each release publishes:
+- `ios.zip` — drop-in replacement for `export_templates/<version>.stable/ios.zip`
+- `version.txt` — Godot template version marker (e.g. `4.7.2.stable`)
+- `SHA512-SUMS.txt` — SHA-512 checksums for reproducible pinned downloads
+
+## License
+
+Build scripts and configuration in this repository are MIT-licensed. Built binaries derive from [Godot Engine](https://github.com/godotengine/godot) (MIT License).
