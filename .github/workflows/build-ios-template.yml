@@ -21,14 +21,13 @@ permissions:
   contents: write
 
 jobs:
-  resolve:
-    name: Resolve build tags
-    runs-on: ubuntu-latest
-    outputs:
-      godot_tag: ${{ steps.tags.outputs.godot_tag }}
-      release_tag: ${{ steps.tags.outputs.release_tag }}
+  build-and-release:
+    name: Build, Package & Release iOS Template
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
-      - id: tags
+      - name: Resolve build tags
+        id: tags
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             GODOT_TAG="${{ inputs.godot_tag }}"
@@ -41,18 +40,6 @@ jobs:
           echo "release_tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved godot_tag=${GODOT_TAG}, release_tag=${REL_TAG}"
 
-  build:
-    name: Build iOS arm64 (${{ matrix.target }})
-    needs: resolve
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: true
-      matrix:
-        target:
-          - template_release
-          - template_debug
-    steps:
       - name: Checkout template config
         uses: actions/checkout@v4
 
@@ -68,9 +55,9 @@ jobs:
           "$RUNNER_TEMP/scons-venv/bin/pip" install --quiet --upgrade pip scons
           "$RUNNER_TEMP/scons-venv/bin/scons" --version
 
-      - name: Shallow-clone Godot ${{ needs.resolve.outputs.godot_tag }}
+      - name: Shallow-clone Godot ${{ steps.tags.outputs.godot_tag }}
         run: |
-          git clone --depth 1 --branch "${{ needs.resolve.outputs.godot_tag }}" \
+          git clone --depth 1 --branch "${{ steps.tags.outputs.godot_tag }}" \
             https://github.com/godotengine/godot.git "$RUNNER_TEMP/godot"
 
       - name: Apply patches and custom.py
@@ -83,7 +70,7 @@ jobs:
           done
           git -C "$RUNNER_TEMP/godot" status --short
 
-      - name: Compile libgodot (${{ matrix.target }})
+      - name: Compile and verify libgodot (template_release)
         run: |
           GODOT_SRC="$RUNNER_TEMP/godot"
           JOBS="$(sysctl -n hw.ncpu)"
@@ -92,78 +79,53 @@ jobs:
             -j"$JOBS" \
             platform=ios \
             arch=arm64 \
-            target="${{ matrix.target }}" \
+            target=template_release \
             debug_symbols=no \
             warnings=no \
             progress=no \
             ccflags="-gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
-
-      - name: Verify built static library and line-table DWARF symbols
-        run: |
-          LIB="$RUNNER_TEMP/godot/bin/libgodot.ios.${{ matrix.target }}.arm64.a"
+          LIB="$GODOT_SRC/bin/libgodot.ios.template_release.arm64.a"
           ls -lh "$LIB"
           lipo -info "$LIB"
-          # Confirm -gline-tables-only emitted DWARF debug_line sections inside archive members.
+          if ! otool -l "$LIB" | grep -q "__debug_line"; then
+            echo "error: expected __debug_line DWARF sections in $LIB" >&2
+            exit 1
+          fi
+          echo "Verified __debug_line DWARF line-table sections in $LIB"
+          find "$GODOT_SRC" -name '*.ios.template_release.*.o' -delete
+
+      - name: Compile and verify libgodot (template_debug)
+        run: |
+          GODOT_SRC="$RUNNER_TEMP/godot"
+          JOBS="$(sysctl -n hw.ncpu)"
+          "$RUNNER_TEMP/scons-venv/bin/scons" \
+            -C "$GODOT_SRC" \
+            -j"$JOBS" \
+            platform=ios \
+            arch=arm64 \
+            target=template_debug \
+            debug_symbols=no \
+            warnings=no \
+            progress=no \
+            ccflags="-gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
+          LIB="$GODOT_SRC/bin/libgodot.ios.template_debug.arm64.a"
+          ls -lh "$LIB"
+          lipo -info "$LIB"
           if ! otool -l "$LIB" | grep -q "__debug_line"; then
             echo "error: expected __debug_line DWARF sections in $LIB" >&2
             exit 1
           fi
           echo "Verified __debug_line DWARF line-table sections in $LIB"
 
-      - name: Build single-slice XCFramework
-        run: |
-          LIB="$RUNNER_TEMP/godot/bin/libgodot.ios.${{ matrix.target }}.arm64.a"
-          if [[ "${{ matrix.target }}" == "template_release" ]]; then
-            KIND="release"
-          else
-            KIND="debug"
-          fi
-          STAGE="$RUNNER_TEMP/xcf-${KIND}"
-          OUT="$RUNNER_TEMP/artifact-out"
-          mkdir -p "$STAGE" "$OUT"
-          cp "$LIB" "$STAGE/libgodot.a"
-          xcodebuild -create-xcframework \
-            -library "$STAGE/libgodot.a" \
-            -output "$OUT/libgodot.ios.${KIND}.xcframework"
-          stat -f '%z' "$LIB" > "$OUT/lib-size.txt"
-          xcodebuild -version | tr '\n' ' ' | sed 's/ *$//' > "$OUT/xcode-version.txt"
-
-      - name: Upload XCFramework artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: libgodot-${{ matrix.target }}
-          path: ${{ runner.temp }}/artifact-out
-          retention-days: 7
-
-  package-and-release:
-    name: Package ios.zip & Publish Release
-    needs: [resolve, build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout template config
-        uses: actions/checkout@v4
-
-      - name: Download compiled XCFrameworks
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ runner.temp }}/libs
-
-      - name: Sparse-checkout Godot apple_embedded_xcode template
-        run: |
-          git clone --depth 1 --filter=blob:none --sparse --branch "${{ needs.resolve.outputs.godot_tag }}" \
-            https://github.com/godotengine/godot.git "$RUNNER_TEMP/godot"
-          git -C "$RUNNER_TEMP/godot" sparse-checkout set misc/dist/apple_embedded_xcode
-
       - name: Package ios.zip
         run: |
-          GODOT_TAG="${{ needs.resolve.outputs.godot_tag }}"
+          GODOT_TAG="${{ steps.tags.outputs.godot_tag }}"
           TEMPLATE_VERSION="${GODOT_TAG//-/.}"
           chmod +x scripts/package-ios-template.sh
           scripts/package-ios-template.sh \
             "$RUNNER_TEMP/godot" \
-            "$RUNNER_TEMP/libs/libgodot-template_release/libgodot.ios.release.xcframework" \
-            "$RUNNER_TEMP/libs/libgodot-template_debug/libgodot.ios.debug.xcframework" \
+            "$RUNNER_TEMP/godot/bin/libgodot.ios.template_release.arm64.a" \
+            "$RUNNER_TEMP/godot/bin/libgodot.ios.template_debug.arm64.a" \
             "$RUNNER_TEMP/dist" \
             "$TEMPLATE_VERSION"
 
@@ -175,7 +137,7 @@ jobs:
       - name: Upload packaged dist artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ios-template-${{ needs.resolve.outputs.release_tag }}
+          name: ios-template-${{ steps.tags.outputs.release_tag }}
           path: ${{ runner.temp }}/dist/*
           retention-days: 30
 
@@ -183,12 +145,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          REL_TAG="${{ needs.resolve.outputs.release_tag }}"
-          GODOT_TAG="${{ needs.resolve.outputs.godot_tag }}"
-          REL_SIZE="$(cat "$RUNNER_TEMP/libs/libgodot-template_release/lib-size.txt")"
-          DBG_SIZE="$(cat "$RUNNER_TEMP/libs/libgodot-template_debug/lib-size.txt")"
-          ZIP_SIZE="$(wc -c < "$RUNNER_TEMP/dist/ios.zip" | tr -d ' ')"
-          XCODE_VER="$(cat "$RUNNER_TEMP/libs/libgodot-template_release/xcode-version.txt")"
+          REL_TAG="${{ steps.tags.outputs.release_tag }}"
+          GODOT_TAG="${{ steps.tags.outputs.godot_tag }}"
+          REL_SIZE="$(stat -f '%z' "$RUNNER_TEMP/godot/bin/libgodot.ios.template_release.arm64.a")"
+          DBG_SIZE="$(stat -f '%z' "$RUNNER_TEMP/godot/bin/libgodot.ios.template_debug.arm64.a")"
+          ZIP_SIZE="$(stat -f '%z' "$RUNNER_TEMP/dist/ios.zip")"
+          XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')"
           python3 - "$RUNNER_TEMP/release-notes.md" "$GODOT_TAG" "$ZIP_SIZE" "$REL_SIZE" "$DBG_SIZE" "$XCODE_VER" "$RUNNER_TEMP/dist/SHA512-SUMS.txt" <<'PY'
           import sys
           import textwrap
