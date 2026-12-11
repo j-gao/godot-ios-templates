@@ -110,23 +110,41 @@ jobs:
           fi
           echo "Verified __debug_line DWARF line-table sections in $LIB"
 
-      - name: Upload static library artifact
+      - name: Build single-slice XCFramework
+        run: |
+          LIB="$RUNNER_TEMP/godot/bin/libgodot.ios.${{ matrix.target }}.arm64.a"
+          if [[ "${{ matrix.target }}" == "template_release" ]]; then
+            KIND="release"
+          else
+            KIND="debug"
+          fi
+          STAGE="$RUNNER_TEMP/xcf-${KIND}"
+          OUT="$RUNNER_TEMP/artifact-out"
+          mkdir -p "$STAGE" "$OUT"
+          cp "$LIB" "$STAGE/libgodot.a"
+          xcodebuild -create-xcframework \
+            -library "$STAGE/libgodot.a" \
+            -output "$OUT/libgodot.ios.${KIND}.xcframework"
+          stat -f '%z' "$LIB" > "$OUT/lib-size.txt"
+          xcodebuild -version | tr '\n' ' ' | sed 's/ *$//' > "$OUT/xcode-version.txt"
+
+      - name: Upload XCFramework artifact
         uses: actions/upload-artifact@v4
         with:
           name: libgodot-${{ matrix.target }}
-          path: ${{ runner.temp }}/godot/bin/libgodot.ios.${{ matrix.target }}.arm64.a
+          path: ${{ runner.temp }}/artifact-out
           retention-days: 7
 
   package-and-release:
     name: Package ios.zip & Publish Release
     needs: [resolve, build]
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout template config
         uses: actions/checkout@v4
 
-      - name: Download compiled static libraries
+      - name: Download compiled XCFrameworks
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/libs
@@ -144,8 +162,8 @@ jobs:
           chmod +x scripts/package-ios-template.sh
           scripts/package-ios-template.sh \
             "$RUNNER_TEMP/godot" \
-            "$RUNNER_TEMP/libs/libgodot-template_release/libgodot.ios.template_release.arm64.a" \
-            "$RUNNER_TEMP/libs/libgodot-template_debug/libgodot.ios.template_debug.arm64.a" \
+            "$RUNNER_TEMP/libs/libgodot-template_release/libgodot.ios.release.xcframework" \
+            "$RUNNER_TEMP/libs/libgodot-template_debug/libgodot.ios.debug.xcframework" \
             "$RUNNER_TEMP/dist" \
             "$TEMPLATE_VERSION"
 
@@ -167,10 +185,10 @@ jobs:
         run: |
           REL_TAG="${{ needs.resolve.outputs.release_tag }}"
           GODOT_TAG="${{ needs.resolve.outputs.godot_tag }}"
-          REL_SIZE="$(stat -f '%z' "$RUNNER_TEMP/libs/libgodot-template_release/libgodot.ios.template_release.arm64.a")"
-          DBG_SIZE="$(stat -f '%z' "$RUNNER_TEMP/libs/libgodot-template_debug/libgodot.ios.template_debug.arm64.a")"
-          ZIP_SIZE="$(stat -f '%z' "$RUNNER_TEMP/dist/ios.zip")"
-          XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')"
+          REL_SIZE="$(cat "$RUNNER_TEMP/libs/libgodot-template_release/lib-size.txt")"
+          DBG_SIZE="$(cat "$RUNNER_TEMP/libs/libgodot-template_debug/lib-size.txt")"
+          ZIP_SIZE="$(wc -c < "$RUNNER_TEMP/dist/ios.zip" | tr -d ' ')"
+          XCODE_VER="$(cat "$RUNNER_TEMP/libs/libgodot-template_release/xcode-version.txt")"
           python3 - "$RUNNER_TEMP/release-notes.md" "$GODOT_TAG" "$ZIP_SIZE" "$REL_SIZE" "$DBG_SIZE" "$XCODE_VER" "$RUNNER_TEMP/dist/SHA512-SUMS.txt" <<'PY'
           import sys
           import textwrap

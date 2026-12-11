@@ -3,11 +3,11 @@
 # template (Metal-only, no MoltenVK, single ios-arm64 xcframework slices).
 #
 # Usage:
-#   scripts/package-ios-template.sh <godot_src_dir> <release_lib_a> <debug_lib_a> <output_dir> <template_version>
+#   scripts/package-ios-template.sh <godot_src_dir> <release_lib_or_xcframework> <debug_lib_or_xcframework> <output_dir> <template_version>
 set -euo pipefail
 
 if [[ $# -ne 5 ]]; then
-  echo "usage: $0 <godot_src_dir> <release_lib_a> <debug_lib_a> <output_dir> <template_version>" >&2
+  echo "usage: $0 <godot_src_dir> <release_lib_or_xcframework> <debug_lib_or_xcframework> <output_dir> <template_version>" >&2
   exit 2
 fi
 
@@ -21,12 +21,12 @@ if [[ ! -d "$GODOT_SRC/misc/dist/apple_embedded_xcode" ]]; then
   echo "error: $GODOT_SRC/misc/dist/apple_embedded_xcode not found" >&2
   exit 1
 fi
-if [[ ! -f "$RELEASE_LIB" ]]; then
-  echo "error: release static library not found: $RELEASE_LIB" >&2
+if [[ ! -e "$RELEASE_LIB" ]]; then
+  echo "error: release library/xcframework not found: $RELEASE_LIB" >&2
   exit 1
 fi
-if [[ ! -f "$DEBUG_LIB" ]]; then
-  echo "error: debug static library not found: $DEBUG_LIB" >&2
+if [[ ! -e "$DEBUG_LIB" ]]; then
+  echo "error: debug library/xcframework not found: $DEBUG_LIB" >&2
   exit 1
 fi
 
@@ -46,17 +46,24 @@ rm -rf \
   "$STAGE"/libgodot.ios.release.xcframework \
   "$STAGE"/libgodot.ios.debug.xcframework
 
-# Recreate clean single-slice (ios-arm64) xcframeworks named `libgodot.a`.
-mkdir -p "$WORK_DIR/rel" "$WORK_DIR/dbg"
-cp "$RELEASE_LIB" "$WORK_DIR/rel/libgodot.a"
-cp "$DEBUG_LIB" "$WORK_DIR/dbg/libgodot.a"
+# Install clean single-slice (ios-arm64) xcframeworks named `libgodot.a`.
+install_xcframework() {
+  local src="$1"
+  local dest="$2"
+  local tmp_subdir="$3"
+  if [[ -d "$src" ]]; then
+    cp -R "$src" "$dest"
+  else
+    mkdir -p "$WORK_DIR/$tmp_subdir"
+    cp "$src" "$WORK_DIR/$tmp_subdir/libgodot.a"
+    xcodebuild -create-xcframework \
+      -library "$WORK_DIR/$tmp_subdir/libgodot.a" \
+      -output "$dest"
+  fi
+}
 
-xcodebuild -create-xcframework \
-  -library "$WORK_DIR/rel/libgodot.a" \
-  -output "$STAGE/libgodot.ios.release.xcframework"
-xcodebuild -create-xcframework \
-  -library "$WORK_DIR/dbg/libgodot.a" \
-  -output "$STAGE/libgodot.ios.debug.xcframework"
+install_xcframework "$RELEASE_LIB" "$STAGE/libgodot.ios.release.xcframework" rel
+install_xcframework "$DEBUG_LIB" "$STAGE/libgodot.ios.debug.xcframework" dbg
 
 # Strip the 4 unconditional $moltenvk_* placeholders from the template project
 # because this template is compiled with vulkan=no and ships no MoltenVK.xcframework.
@@ -91,8 +98,13 @@ printf '%s\n' "$TEMPLATE_VERSION" > "$OUT_DIR/version.txt"
 
 (
   cd "$OUT_DIR"
-  shasum -a 512 ios.zip version.txt > SHA512-SUMS.txt
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 512 ios.zip version.txt > SHA512-SUMS.txt
+  else
+    sha512sum ios.zip version.txt > SHA512-SUMS.txt
+  fi
 )
 
-echo "Packaged $OUT_ZIP ($(stat -f '%z' "$OUT_ZIP") bytes)"
+ZIP_BYTES="$(wc -c < "$OUT_ZIP" | tr -d ' ')"
+echo "Packaged $OUT_ZIP ($ZIP_BYTES bytes)"
 cat "$OUT_DIR/SHA512-SUMS.txt"
