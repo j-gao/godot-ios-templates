@@ -1,0 +1,157 @@
+--- a/modules/text_server_fb/text_server_fb.cpp
++++ b/modules/text_server_fb/text_server_fb.cpp
+@@ -4378,6 +4378,81 @@
+ 	return 0.0;
+ }
+ 
++static _FORCE_INLINE_ bool _is_cjk_breakable(char32_t p_c) {
++	return (p_c >= 0x3040 && p_c <= 0x30FF) || // Hiragana & Katakana.
++			(p_c >= 0x3400 && p_c <= 0x4DBF) || // CJK Unified Ideographs Extension A.
++			(p_c >= 0x4E00 && p_c <= 0x9FFF) || // CJK Unified Ideographs.
++			(p_c >= 0xAC00 && p_c <= 0xD7AF) || // Hangul Syllables.
++			(p_c >= 0xF900 && p_c <= 0xFAFF) || // CJK Compatibility Ideographs.
++			(p_c >= 0x3000 && p_c <= 0x303F) || // CJK Symbols and Punctuation.
++			(p_c >= 0xFF01 && p_c <= 0xFF60); // Fullwidth Forms.
++}
++
++static _FORCE_INLINE_ bool _is_cjk_no_break_after(char32_t p_c) {
++	switch (p_c) {
++		case 0x0028: // '('
++		case 0x005B: // '['
++		case 0x007B: // '{'
++		case 0x2018: // '‘'
++		case 0x201C: // '“'
++		case 0x3008: // '〈'
++		case 0x300A: // '《'
++		case 0x300C: // '「'
++		case 0x300E: // '『'
++		case 0x3010: // '【'
++		case 0x3014: // '〔'
++		case 0x3016: // '〖'
++		case 0xFF08: // '（'
++		case 0xFF3B: // '［'
++		case 0xFF5B: // '｛'
++			return true;
++		default:
++			return false;
++	}
++}
++
++static _FORCE_INLINE_ bool _is_cjk_no_break_before(char32_t p_c) {
++	switch (p_c) {
++		case 0x0021: // '!'
++		case 0x0025: // '%'
++		case 0x0029: // ')'
++		case 0x002C: // ','
++		case 0x002E: // '.'
++		case 0x003A: // ':'
++		case 0x003B: // ';'
++		case 0x003F: // '?'
++		case 0x005D: // ']'
++		case 0x007D: // '}'
++		case 0x00B7: // '·'
++		case 0x2014: // '—'
++		case 0x2019: // '’'
++		case 0x201D: // '”'
++		case 0x2026: // '…'
++		case 0x3001: // '、'
++		case 0x3002: // '。'
++		case 0x3009: // '〉'
++		case 0x300B: // '》'
++		case 0x300D: // '」'
++		case 0x300F: // '』'
++		case 0x3011: // '】'
++		case 0x3015: // '〕'
++		case 0x3017: // '〗'
++		case 0xFF01: // '！'
++		case 0xFF09: // '）'
++		case 0xFF0C: // '，'
++		case 0xFF0E: // '．'
++		case 0xFF1A: // '：'
++		case 0xFF1B: // '；'
++		case 0xFF1F: // '？'
++		case 0xFF3D: // '］'
++		case 0xFF5D: // '｝'
++		case 0xFF5E: // '～'
++			return true;
++		default:
++			return false;
++	}
++}
++
+ bool TextServerFallback::_shaped_text_update_breaks(const RID &p_shaped) {
+ 	ShapedTextDataFallback *sd = shaped_owner.get_or_null(p_shaped);
+ 	ERR_FAIL_NULL_V(sd, false);
+@@ -4396,6 +4471,8 @@
+ 
+ 	int c_punct_size = sd->custom_punct.length();
+ 	const char32_t *c_punct = sd->custom_punct.ptr();
++	int text_len = sd->text.length();
++	bool needs_cjk_virtual_breaks = false;
+ 
+ 	for (int i = 0; i < sd_size; i++) {
+ 		if (sd_glyphs[i].count > 0) {
+@@ -4434,10 +4511,63 @@
+ 			if (c == 0x00ad) {
+ 				sd_glyphs[i].flags |= GRAPHEME_IS_SOFT_HYPHEN;
+ 			}
++			if (!needs_cjk_virtual_breaks && _is_cjk_breakable(c)) {
++				needs_cjk_virtual_breaks = true;
++			}
+ 
+ 			i += (sd_glyphs[i].count - 1);
+ 		}
+ 	}
++
++	if (needs_cjk_virtual_breaks && sd_size > 1) {
++		// Insert zero-width virtual soft-break glyphs (matching TextServerAdvanced)
++		// between breakable CJK characters while respecting basic kinsoku rules.
++		// Using virtual glyphs ensures BREAK_TRIM_END_EDGE_SPACES trims the break
++		// marker rather than the trailing CJK character itself.
++		Vector<Glyph> glyphs_new;
++		const Glyph *src = sd->glyphs.ptr();
++		for (int i = 0; i < sd_size; i++) {
++			int count = src[i].count;
++			if (count <= 0) {
++				glyphs_new.push_back(src[i]);
++				continue;
++			}
++			for (int j = 0; j < count; j++) {
++				glyphs_new.push_back(src[i + j]);
++			}
++			if (src[i].end < sd->end && (src[i].flags & (GRAPHEME_IS_SPACE | GRAPHEME_IS_BREAK_SOFT | GRAPHEME_IS_BREAK_HARD | GRAPHEME_IS_EMBEDDED_OBJECT)) == 0) {
++				int cur_idx = src[i].start - sd->start;
++				int next_idx = src[i].end - sd->start;
++				if (cur_idx >= 0 && cur_idx < text_len && next_idx >= 0 && next_idx < text_len) {
++					char32_t c = sd->text[cur_idx];
++					char32_t next_c = sd->text[next_idx];
++					if (c != 0xfffc && next_c != 0xfffc && !is_whitespace(next_c) && !is_linebreak(next_c) &&
++							(_is_cjk_breakable(c) || _is_cjk_breakable(next_c)) &&
++							!_is_cjk_no_break_after(c) && !_is_cjk_no_break_before(next_c)) {
++						Glyph gl;
++						gl.span_index = src[i].span_index;
++						gl.start = src[i].start;
++						gl.end = src[i].end;
++						gl.count = 1;
++						gl.font_rid = src[i].font_rid;
++						gl.font_size = src[i].font_size;
++						gl.flags = GRAPHEME_IS_BREAK_SOFT | GRAPHEME_IS_VIRTUAL | GRAPHEME_IS_SPACE;
++						if ((src[i].flags & GRAPHEME_IS_PUNCTUATION) == GRAPHEME_IS_PUNCTUATION) {
++							gl.flags |= GRAPHEME_IS_PUNCTUATION;
++						}
++						glyphs_new.push_back(gl);
++					}
++				}
++			}
++			i += (count - 1);
++		}
++		if (glyphs_new.size() > sd_size) {
++			sd->glyphs = glyphs_new;
++			sd->sort_valid = false;
++			sd->glyphs_logical.clear();
++		}
++	}
++
+ 	sd->line_breaks_valid = true;
+ 	return sd->line_breaks_valid;
+ }

@@ -12,14 +12,15 @@ Automated, reproducible GitHub Actions builds of stripped **Godot `4.7.2-stable`
 - **Engine patches (`patches/`):**
   1. `0001-pr124630-ios-splash-scale.patch` — Backports [godotengine/godot#124630](https://github.com/godotengine/godot/pull/124630) (`ac86f62811d1b8e209e5b3fb3fc1679f4d226d9e`), fixing the 1× upscaled iOS boot splash bug (`#124578`).
   2. `0002-ios-loading-overlay-order.patch` — Inserts `GDTMetalLayer` at z-index `0` beneath `godotLoadingOverlay` and defers overlay removal until after the first native-scale frame presents (~34 ms after `drawView`), eliminating `@2x` storyboard-to-splash scale jumps without ObjC runtime swizzles.
+  3. `0003-text-server-fb-cjk-line-breaks.patch` — Inserts zero-width virtual soft-break glyphs (`GRAPHEME_IS_BREAK_SOFT | GRAPHEME_IS_VIRTUAL | GRAPHEME_IS_SPACE`) with basic kinsoku rules in `TextServerFallback::_shaped_text_update_breaks()`, enabling proper CJK wrapping in mixed-script lines without bundling ICU.
 - **Lightweight line-table DWARF symbols:** Built with `-gdwarf-4 -gline-tables-only -ffile-prefix-map=...` so Xcode Archive emits symbolicated C++ engine frames (function name, relative path, line number) into `.xcarchive/dSYMs/*.dSYM` without bloating `.ipa` or `ios.zip`.
 - **Clean single-slice `ios-arm64` packaging:** Ships both `libgodot.ios.release.xcframework` and `libgodot.ios.debug.xcframework` (device `arm64` only, regenerated with `xcodebuild -create-xcframework`), omitting unused simulator/visionOS/camera slices.
 
 ## Triggering a Build
 
-Run the **Build iOS Export Template** workflow manually via GitHub Actions (`workflow_dispatch`) with:
+Push a release tag (e.g. `v4.7.2-3`) or run the **Build iOS Export Template** workflow manually via GitHub Actions (`workflow_dispatch`) with:
 - `godot_tag`: upstream Godot Git tag (default `4.7.2-stable`)
-- `release_tag`: GitHub Release tag to publish (e.g. `v4.7.2-1`)
+- `release_tag`: GitHub Release tag to publish (e.g. `v4.7.2-3`)
 
 Each release publishes:
 - `ios.zip` — drop-in replacement for `export_templates/<version>.stable/ios.zip`
