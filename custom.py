@@ -1,9 +1,14 @@
 # Custom stripped Godot 4.7.2-stable iOS export template profile.
-# Target: Metal-only 3D + 2D UI mobile app (no physics, navigation, XR,
-# networking, SDL3 gamepads, advanced desktop GUI, or mbedTLS).
+# Target: Metal-only Forward Mobile 3D + 2D UI mobile app (no Forward+/FSR2,
+# physics, navigation, XR, networking, SDL3 gamepads, advanced desktop GUI,
+# Node2D/Animation/Skeleton3D subtrees, or mbedTLS).
 
-optimize = "size_extra"
+# Use optimize="custom" so workflow ccflags="-Oz ..." is not overridden by
+# SConstruct's trailing -Os, while keeping SIZE_EXTRA for lean String/inlining.
+optimize = "custom"
+cppdefines = "SIZE_EXTRA"
 lto = "none"
+build_profile = "custom.build"
 
 metal = "yes"
 vulkan = "no"

@@ -5,14 +5,16 @@ Automated, reproducible GitHub Actions builds of stripped **Godot `4.7.2-stable`
 ## What's Customized
 
 - **Single rendering backend:** Metal only (`metal=yes`, `vulkan=no`, `opengl3=no`), with `$moltenvk_*` placeholders removed from `godot_apple_embedded.xcodeproj/project.pbxproj` and no `MoltenVK.xcframework` bundled.
-- **Aggressive static stripping (`custom.py`):**
-  - `optimize=size_extra` (`-Os` + `SIZE_EXTRA`), `lto=none` (standard Mach-O objects for full cross-Xcode portability and fast Xcode linking)
+- **Aggressive static stripping (`custom.py` + `custom.build`):**
+  - `optimize=custom` with `-Oz` + `SIZE_EXTRA`, `lto=none` (standard Mach-O objects for full cross-Xcode portability and fast Xcode linking)
   - Disabled subsystems: 2D/3D physics, 2D/3D navigation, XR, SDL3 gamepad driver, AccessKit, advanced desktop GUI controls, `minizip`, `brotli`, `override.cfg` (`deprecated=yes` is intentionally retained for full API/ABI parity with official Godot builds at negligible binary size cost)
+  - Feature build profile (`custom.build`): disables unused `Node2D`, `Animation`/`Skeleton3D`, particle/GI/fog/decal/path 3D nodes, positional/DSP audio effects, and unused GUI/network/video classes for link-time dead stripping
   - Module whitelist (`modules_enabled_by_default=no`): `gdscript`, `glslang`, `webp`, `ogg`, `vorbis`, `freetype`, `text_server_fb`
 - **Engine patches (`patches/`):**
   1. `0001-pr124630-ios-splash-scale.patch` — Backports [godotengine/godot#124630](https://github.com/godotengine/godot/pull/124630) (`ac86f62811d1b8e209e5b3fb3fc1679f4d226d9e`), fixing the 1× upscaled iOS boot splash bug (`#124578`).
   2. `0002-ios-loading-overlay-order.patch` — Inserts `GDTMetalLayer` at z-index `0` beneath `godotLoadingOverlay` and defers overlay removal until after the first native-scale frame presents (~34 ms after `drawView`), eliminating `@2x` storyboard-to-splash scale jumps without ObjC runtime swizzles.
   3. `0003-text-server-fb-cjk-line-breaks.patch` — Inserts zero-width virtual soft-break glyphs (`GRAPHEME_IS_BREAK_SOFT | GRAPHEME_IS_VIRTUAL | GRAPHEME_IS_SPACE`) with basic kinsoku rules in `TextServerFallback::_shaped_text_update_breaks()`, enabling proper CJK wrapping in mixed-script lines without bundling ICU.
+  4. `0004-ios-mobile-renderer-only.patch` — Strips the Forward+ Clustered renderer, AMD FSR2, FSR1, SMAA, BokehDOF, SSEffects, TAA, and Forward+-only GI/VolumetricFog RD shaders so only the Forward Mobile Metal pipeline is linked.
 - **Lightweight line-table DWARF symbols:** Built with `-gdwarf-4 -gline-tables-only -ffile-prefix-map=...` so Xcode Archive emits symbolicated C++ engine frames (function name, relative path, line number) into `.xcarchive/dSYMs/*.dSYM` without bloating `.ipa` or `ios.zip`.
 - **Clean single-slice `ios-arm64` packaging:** Ships both `libgodot.ios.release.xcframework` and `libgodot.ios.debug.xcframework` (device `arm64` only, regenerated with `xcodebuild -create-xcframework`), omitting unused simulator/visionOS/camera slices.
 

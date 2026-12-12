@@ -12,9 +12,9 @@ on:
         default: "4.7.2-stable"
         type: string
       release_tag:
-        description: "GitHub Release tag to publish (e.g. v4.7.2-3)"
+        description: "GitHub Release tag to publish (e.g. v4.7.2-4)"
         required: true
-        default: "v4.7.2-3"
+        default: "v4.7.2-4"
         type: string
 
 permissions:
@@ -63,6 +63,7 @@ jobs:
       - name: Apply patches and custom.py
         run: |
           cp custom.py "$RUNNER_TEMP/godot/custom.py"
+          cp custom.build "$RUNNER_TEMP/godot/custom.build"
           for patch in patches/*.patch; do
             echo "Applying $patch ..."
             git -C "$RUNNER_TEMP/godot" apply --check "$GITHUB_WORKSPACE/$patch"
@@ -83,7 +84,7 @@ jobs:
             debug_symbols=no \
             warnings=no \
             progress=no \
-            ccflags="-gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
+            ccflags="-Oz -gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
           LIB="$GODOT_SRC/bin/libgodot.ios.template_release.arm64.a"
           ls -lh "$LIB"
           lipo -info "$LIB"
@@ -107,7 +108,7 @@ jobs:
             debug_symbols=no \
             warnings=no \
             progress=no \
-            ccflags="-gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
+            ccflags="-Oz -gdwarf-4 -gline-tables-only -ffile-prefix-map=${GODOT_SRC}=."
           LIB="$GODOT_SRC/bin/libgodot.ios.template_debug.arm64.a"
           ls -lh "$LIB"
           lipo -info "$LIB"
@@ -160,7 +161,7 @@ jobs:
           sums = Path(sums_path).read_text(encoding="utf-8").strip()
           mb = lambda b: f"{int(b) / (1024 * 1024):.2f} MiB ({b} bytes)"
           notes = textwrap.dedent(f"""\
-              Custom stripped Godot `{godot_tag}` iOS `arm64` export template (Metal-only, no MoltenVK, `optimize=size_extra`, `lto=none`, `text_server_fb`, lightweight `-gline-tables-only` DWARF symbols).
+              Custom stripped Godot `{godot_tag}` iOS `arm64` export template (Metal-only Forward Mobile, no MoltenVK/Forward+/FSR2, `-Oz` + `SIZE_EXTRA`, `custom.build` class profile, `lto=none`, `text_server_fb`, lightweight `-gline-tables-only` DWARF symbols).
 
               ### Artifacts
               - `ios.zip`: {mb(zip_sz)}
@@ -172,6 +173,7 @@ jobs:
               - `0001-pr124630-ios-splash-scale.patch` (upstream PR #124630 / #124578 fix)
               - `0002-ios-loading-overlay-order.patch` (keep `GDTMetalLayer` behind `godotLoadingOverlay` until first frame presents)
               - `0003-text-server-fb-cjk-line-breaks.patch` (zero-size Unicode CJK virtual soft line-breaks and basic kinsoku rules in `TextServerFallback`)
+              - `0004-ios-mobile-renderer-only.patch` (strip Forward+ Clustered renderer, AMD FSR2, FSR1, SMAA, BokehDOF, SSEffects, TAA, and Forward+-only GI/VolumetricFog RD shaders)
 
               ### SHA-512 Checksums
               ```

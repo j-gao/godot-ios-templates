@@ -1,0 +1,245 @@
+diff --git a/glsl_builders.py b/glsl_builders.py
+index ce4545f..e5c777f 100644
+--- a/glsl_builders.py
++++ b/glsl_builders.py
+@@ -189,9 +189,37 @@ def build_rd_header_lines_for_raytracing_stage(lines, stage: str):
+ """
+ 
+ 
++_MOBILE_ONLY_SKIP_RD_SHADERS = {
++    "gi.glsl",
++    "sdfgi_debug.glsl",
++    "sdfgi_debug_probes.glsl",
++    "sdfgi_direct_light.glsl",
++    "sdfgi_integrate.glsl",
++    "sdfgi_preprocess.glsl",
++    "voxel_gi.glsl",
++    "voxel_gi_debug.glsl",
++    "voxel_gi_sdf.glsl",
++    "volumetric_fog.glsl",
++    "volumetric_fog_process.glsl",
++}
++
++
+ def build_rd_header(filename: str, shader: str) -> None:
++    base_name = os.path.basename(shader)
++    class_name = base_name.replace(".glsl", "").title().replace("_", "").replace(".", "") + "ShaderRD"
++    if base_name in _MOBILE_ONLY_SKIP_RD_SHADERS:
++        with generated_wrapper(filename) as file:
++            file.write(f"""\
++#include "servers/rendering/renderer_rd/shader_rd.h"
++
++class {class_name} : public ShaderRD {{
++public:
++	{class_name}() {{}}
++}};
++""")
++        return
++
+     include_file_in_rd_header(shader, header_data := RDHeaderStruct(), 0)
+-    class_name = os.path.basename(shader).replace(".glsl", "").title().replace("_", "").replace(".", "") + "ShaderRD"
+ 
+     with generated_wrapper(filename) as file:
+         file.write(f"""\
+diff --git a/servers/rendering/renderer_rd/SCsub b/servers/rendering/renderer_rd/SCsub
+index c6d9e3e..ffff3ca 100644
+--- a/servers/rendering/renderer_rd/SCsub
++++ b/servers/rendering/renderer_rd/SCsub
+@@ -7,7 +7,6 @@ env.add_source_files(env.servers_sources, "*.cpp")
+ 
+ SConscript("effects/SCsub")
+ SConscript("environment/SCsub")
+-SConscript("forward_clustered/SCsub")
+ SConscript("forward_mobile/SCsub")
+ SConscript("shaders/SCsub")
+ SConscript("spirv-reflect/SCsub")
+diff --git a/servers/rendering/renderer_rd/effects/SCsub b/servers/rendering/renderer_rd/effects/SCsub
+index e0efb7b..3fe348a 100644
+--- a/servers/rendering/renderer_rd/effects/SCsub
++++ b/servers/rendering/renderer_rd/effects/SCsub
+@@ -11,15 +11,7 @@ env_effects = env.Clone()
+ if env["metal"]:
+     env_effects.Prepend(CPPPATH=["#thirdparty/metal-cpp"])
+ 
+-# Thirdparty source files
+-
+-thirdparty_obj = []
+-
+-thirdparty_dir = "#thirdparty/amd-fsr2/"
+-thirdparty_sources = ["ffx_assert.cpp", "ffx_fsr2.cpp"]
+-thirdparty_sources = [thirdparty_dir + file for file in thirdparty_sources]
+-
+-env_effects.Prepend(CPPPATH=[thirdparty_dir])
++# Thirdparty source files (AMD FSR2 omitted for Mobile-only iOS build).
+ 
+ 
+ def areatex_builder(target, source, env):
+@@ -63,17 +55,11 @@ env.CommandNoCache("smaa_search_tex.gen.h", "#thirdparty/smaa/SearchTex.png", en
+ # if symbols should be exported, which is not required for Godot.
+ env_effects.Append(CPPDEFINES=["FFX_GCC"])
+ 
+-env_thirdparty = env_effects.Clone()
+-env_thirdparty.disable_warnings()
+-env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
+-env.servers_sources += thirdparty_obj
+-
+-# Godot source files
++# Godot source files (omit Forward+-only / unused effects: FSR2, FSR1, SMAA, BokehDOF, SSEffects, TAA).
+ 
+ module_obj = []
+ 
+-env_effects.add_source_files(module_obj, "*.cpp")
++_skip_effects = {"fsr2.cpp", "fsr.cpp", "smaa.cpp", "bokeh_dof.cpp", "ss_effects.cpp", "taa.cpp"}
++_effect_sources = [str(f) for f in Glob("*.cpp") if str(f).rsplit("/", 1)[-1] not in _skip_effects]
++env_effects.add_source_files(module_obj, _effect_sources)
+ env.servers_sources += module_obj
+-
+-# Needed to force rebuilding the module files when the thirdparty library is updated.
+-env.Depends(module_obj, thirdparty_obj)
+diff --git a/servers/rendering/renderer_rd/renderer_compositor_rd.cpp b/servers/rendering/renderer_rd/renderer_compositor_rd.cpp
+index 06535cf..324826a 100644
+--- a/servers/rendering/renderer_rd/renderer_compositor_rd.cpp
++++ b/servers/rendering/renderer_rd/renderer_compositor_rd.cpp
+@@ -35,7 +35,6 @@
+ #include "core/io/dir_access.h"
+ #include "core/os/os.h"
+ #include "servers/display/display_server.h"
+-#include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+ #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
+ #include "servers/rendering/rendering_server_types.h"
+ 
+@@ -370,21 +369,8 @@ RendererCompositorRD::RendererCompositorRD() {
+ 	canvas = memnew(RendererCanvasRenderRD());
+ 	texture_storage->_tex_blit_shader_initialize();
+ 
+-	String rendering_method = OS::get_singleton()->get_current_rendering_method();
+-	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
+-
+-	if (rendering_method == "mobile" || textures_per_stage < 48) {
+-		if (rendering_method == "forward_plus") {
+-			WARN_PRINT_ONCE("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Defaulting to Mobile renderer.");
+-		}
+-		scene = memnew(RendererSceneRenderImplementation::RenderForwardMobile());
+-	} else if (rendering_method == "forward_plus") {
+-		scene = memnew(RendererSceneRenderImplementation::RenderForwardClustered());
+-	} else {
+-		// Fall back to our high end renderer.
+-		ERR_PRINT(vformat("Cannot instantiate RenderingDevice-based renderer with renderer type '%s'. Defaulting to Forward+ renderer.", rendering_method));
+-		scene = memnew(RendererSceneRenderImplementation::RenderForwardClustered());
+-	}
++	// Mobile-only iOS build: Forward+ Clustered renderer is stripped.
++	scene = memnew(RendererSceneRenderImplementation::RenderForwardMobile());
+ 
+ 	scene->init();
+ }
+diff --git a/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp b/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
+index fb4d422..6506edf 100644
+--- a/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
++++ b/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
+@@ -500,7 +500,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+ 		using_dof = false;
+ 	}
+ 
+-	if (can_use_effects && using_dof) {
++	if (false && can_use_effects && using_dof) {
++#if 0
+ 		RENDER_TIMESTAMP("Depth of Field");
+ 		RD::get_singleton()->draw_command_begin_label("DOF");
+ 
+@@ -549,6 +550,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+ 			}
+ 		}
+ 		RD::get_singleton()->draw_command_end_label();
++#endif
+ 	}
+ 
+ 	float auto_exposure_scale = 1.0;
+@@ -816,7 +818,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+ 		RD::get_singleton()->draw_command_end_label();
+ 	}
+ 
+-	if (use_smaa) {
++	if (false && use_smaa) {
++#if 0
+ 		RENDER_TIMESTAMP("SMAA");
+ 		RD::get_singleton()->draw_command_begin_label("SMAA");
+ 
+@@ -859,6 +862,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+ 		}
+ 
+ 		RD::get_singleton()->draw_command_end_label();
++#endif
+ 	}
+ 
+ 	if (rb.is_valid() && using_scaling_pass) {
+@@ -1866,18 +1870,14 @@ void RendererSceneRenderRD::init() {
+ 		}
+ 	}
+ 
+-	bokeh_dof = memnew(RendererRD::BokehDOF(!can_use_storage));
++	// BokehDOF, SMAA, and FSR1 are stripped in this Mobile-only iOS build.
+ 	copy_effects = memnew(RendererRD::CopyEffects(raster_effects));
+ 	debug_effects = memnew(RendererRD::DebugEffects);
+ 	luminance = memnew(RendererRD::Luminance(!can_use_storage));
+-	smaa = memnew(RendererRD::SMAA);
+ 	tone_mapper = memnew(RendererRD::ToneMapper(!can_use_storage));
+ 	if (can_use_vrs) {
+ 		vrs = memnew(RendererRD::VRS);
+ 	}
+-	if (can_use_storage) {
+-		fsr = memnew(RendererRD::FSR);
+-	}
+ #ifdef METAL_ENABLED
+ 	mfx_spatial = memnew(RendererRD::MFXSpatialEffect);
+ #endif
+@@ -1889,9 +1889,7 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
+ 		memdelete(forward_id_storage);
+ 	}
+ 
+-	if (bokeh_dof) {
+-		memdelete(bokeh_dof);
+-	}
++
+ 	if (copy_effects) {
+ 		memdelete(copy_effects);
+ 	}
+@@ -1901,18 +1899,14 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
+ 	if (luminance) {
+ 		memdelete(luminance);
+ 	}
+-	if (smaa) {
+-		memdelete(smaa);
+-	}
++
+ 	if (tone_mapper) {
+ 		memdelete(tone_mapper);
+ 	}
+ 	if (vrs) {
+ 		memdelete(vrs);
+ 	}
+-	if (fsr) {
+-		memdelete(fsr);
+-	}
++
+ #ifdef METAL_ENABLED
+ 	if (mfx_spatial) {
+ 		memdelete(mfx_spatial);
+diff --git a/servers/rendering/renderer_rd/shaders/SCsub b/servers/rendering/renderer_rd/shaders/SCsub
+index f1b6710..04c732f 100644
+--- a/servers/rendering/renderer_rd/shaders/SCsub
++++ b/servers/rendering/renderer_rd/shaders/SCsub
+@@ -23,5 +23,4 @@ if "RD_GLSL" in env["BUILDERS"]:
+ 
+ SConscript("effects/SCsub")
+ SConscript("environment/SCsub")
+-SConscript("forward_clustered/SCsub")
+ SConscript("forward_mobile/SCsub")
+diff --git a/servers/rendering/renderer_rd/shaders/effects/SCsub b/servers/rendering/renderer_rd/shaders/effects/SCsub
+index e5517e5..fb3a2d6 100644
+--- a/servers/rendering/renderer_rd/shaders/effects/SCsub
++++ b/servers/rendering/renderer_rd/shaders/effects/SCsub
+@@ -17,4 +17,3 @@ if "RD_GLSL" in env["BUILDERS"]:
+     for glsl_file in glsl_files:
+         env.RD_GLSL(glsl_file)
+ 
+-SConscript("fsr2/SCsub")
