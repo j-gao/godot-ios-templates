@@ -54,7 +54,7 @@ index c6d9e3e..ffff3ca 100644
  SConscript("shaders/SCsub")
  SConscript("spirv-reflect/SCsub")
 diff --git a/servers/rendering/renderer_rd/effects/SCsub b/servers/rendering/renderer_rd/effects/SCsub
-index e0efb7b..3fe348a 100644
+index e0efb7b..e7f4578 100644
 --- a/servers/rendering/renderer_rd/effects/SCsub
 +++ b/servers/rendering/renderer_rd/effects/SCsub
 @@ -11,15 +11,7 @@ env_effects = env.Clone()
@@ -90,7 +90,7 @@ index e0efb7b..3fe348a 100644
  
 -env_effects.add_source_files(module_obj, "*.cpp")
 +_skip_effects = {"fsr2.cpp", "fsr.cpp", "smaa.cpp", "bokeh_dof.cpp", "ss_effects.cpp", "taa.cpp"}
-+_effect_sources = [str(f) for f in Glob("*.cpp") if str(f).rsplit("/", 1)[-1] not in _skip_effects]
++_effect_sources = [f for f in Glob("*.cpp") if f.name not in _skip_effects]
 +env_effects.add_source_files(module_obj, _effect_sources)
  env.servers_sources += module_obj
 -
@@ -133,10 +133,30 @@ index 06535cf..324826a 100644
  	scene->init();
  }
 diff --git a/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp b/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
-index fb4d422..6506edf 100644
+index fb4d422..3beb552 100644
 --- a/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
 +++ b/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
-@@ -500,7 +500,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+@@ -473,9 +473,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+ 	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL);
+ 	SpatialUpscaler *spatial_upscaler = nullptr;
+ 	if (can_use_effects) {
+-		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
+-			spatial_upscaler = fsr;
+-		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
++		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
+ #if METAL_ENABLED
+ 			spatial_upscaler = mfx_spatial;
+ #endif
+@@ -483,7 +481,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+ 	}
+ 
+ 	bool use_fxaa = rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA;
+-	bool use_smaa = smaa && rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA;
++	bool use_smaa = false;
+ 	// If doing bilinear or nearest scaling + FXAA / SMAA, the framebuffer must be scaled in a framebuffer copy after AA is applied.
+ 	bool using_scaling_pass = spatial_upscaler || ((use_fxaa || use_smaa) && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_NEAREST));
+ 
+@@ -500,7 +498,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
  		using_dof = false;
  	}
  
@@ -146,7 +166,7 @@ index fb4d422..6506edf 100644
  		RENDER_TIMESTAMP("Depth of Field");
  		RD::get_singleton()->draw_command_begin_label("DOF");
  
-@@ -549,6 +550,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+@@ -549,6 +548,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
  			}
  		}
  		RD::get_singleton()->draw_command_end_label();
@@ -154,7 +174,7 @@ index fb4d422..6506edf 100644
  	}
  
  	float auto_exposure_scale = 1.0;
-@@ -816,7 +818,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+@@ -816,7 +816,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
  		RD::get_singleton()->draw_command_end_label();
  	}
  
@@ -164,7 +184,7 @@ index fb4d422..6506edf 100644
  		RENDER_TIMESTAMP("SMAA");
  		RD::get_singleton()->draw_command_begin_label("SMAA");
  
-@@ -859,6 +862,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
+@@ -859,6 +860,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
  		}
  
  		RD::get_singleton()->draw_command_end_label();
@@ -172,7 +192,7 @@ index fb4d422..6506edf 100644
  	}
  
  	if (rb.is_valid() && using_scaling_pass) {
-@@ -1866,18 +1870,14 @@ void RendererSceneRenderRD::init() {
+@@ -1866,18 +1868,14 @@ void RendererSceneRenderRD::init() {
  		}
  	}
  
@@ -192,25 +212,23 @@ index fb4d422..6506edf 100644
  #ifdef METAL_ENABLED
  	mfx_spatial = memnew(RendererRD::MFXSpatialEffect);
  #endif
-@@ -1889,9 +1889,7 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
+@@ -1889,9 +1887,6 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
  		memdelete(forward_id_storage);
  	}
  
 -	if (bokeh_dof) {
 -		memdelete(bokeh_dof);
 -	}
-+
  	if (copy_effects) {
  		memdelete(copy_effects);
  	}
-@@ -1901,18 +1899,14 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
+@@ -1901,18 +1896,12 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
  	if (luminance) {
  		memdelete(luminance);
  	}
 -	if (smaa) {
 -		memdelete(smaa);
 -	}
-+
  	if (tone_mapper) {
  		memdelete(tone_mapper);
  	}
@@ -220,10 +238,42 @@ index fb4d422..6506edf 100644
 -	if (fsr) {
 -		memdelete(fsr);
 -	}
-+
  #ifdef METAL_ENABLED
  	if (mfx_spatial) {
  		memdelete(mfx_spatial);
+diff --git a/servers/rendering/renderer_rd/renderer_scene_render_rd.h b/servers/rendering/renderer_rd/renderer_scene_render_rd.h
+index 5c13984..fbf0bb4 100644
+--- a/servers/rendering/renderer_rd/renderer_scene_render_rd.h
++++ b/servers/rendering/renderer_rd/renderer_scene_render_rd.h
+@@ -31,13 +31,11 @@
+ #pragma once
+ 
+ #include "servers/rendering/renderer_compositor.h"
+-#include "servers/rendering/renderer_rd/effects/bokeh_dof.h"
+ #include "servers/rendering/renderer_rd/effects/copy_effects.h"
+ #include "servers/rendering/renderer_rd/effects/debug_effects.h"
+-#include "servers/rendering/renderer_rd/effects/fsr.h"
+ #include "servers/rendering/renderer_rd/effects/luminance.h"
+ #include "servers/rendering/renderer_rd/effects/resolve.h"
+-#include "servers/rendering/renderer_rd/effects/smaa.h"
++#include "servers/rendering/renderer_rd/effects/spatial_upscaler.h"
+ #include "servers/rendering/renderer_rd/effects/tone_mapper.h"
+ #include "servers/rendering/renderer_rd/effects/vrs.h"
+ #include "servers/rendering/renderer_rd/environment/gi.h"
+@@ -60,13 +58,10 @@ class RendererSceneRenderRD : public RendererSceneRender, public RenderingShader
+ 
+ protected:
+ 	RendererRD::ForwardIDStorage *forward_id_storage = nullptr;
+-	RendererRD::BokehDOF *bokeh_dof = nullptr;
+ 	RendererRD::CopyEffects *copy_effects = nullptr;
+ 	RendererRD::DebugEffects *debug_effects = nullptr;
+ 	RendererRD::Luminance *luminance = nullptr;
+-	RendererRD::SMAA *smaa = nullptr;
+ 	RendererRD::ToneMapper *tone_mapper = nullptr;
+-	RendererRD::FSR *fsr = nullptr;
+ 	RendererRD::VRS *vrs = nullptr;
+ 	RendererRD::Resolve *resolve_effects = nullptr;
+ #ifdef METAL_ENABLED
 diff --git a/servers/rendering/renderer_rd/shaders/SCsub b/servers/rendering/renderer_rd/shaders/SCsub
 index f1b6710..04c732f 100644
 --- a/servers/rendering/renderer_rd/shaders/SCsub
@@ -243,3 +293,27 @@ index e5517e5..fb3a2d6 100644
          env.RD_GLSL(glsl_file)
  
 -SConscript("fsr2/SCsub")
+diff --git a/servers/rendering/renderer_rd/storage_rd/material_storage.cpp b/servers/rendering/renderer_rd/storage_rd/material_storage.cpp
+index d4906c9..aa66de3 100644
+--- a/servers/rendering/renderer_rd/storage_rd/material_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/material_storage.cpp
+@@ -35,7 +35,6 @@
+ #include "core/io/resource_loader.h"
+ #include "core/math/projection.h"
+ #include "core/templates/local_vector.h"
+-#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
+ #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
+ #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+ #include "servers/rendering/storage/variant_converters.h"
+@@ -2623,11 +2622,6 @@ RSE::CullMode RendererRD::MaterialStorage::material_get_cull_mode(RID p_material
+ 	ERR_FAIL_NULL_V(material, RSE::CULL_MODE_DISABLED);
+ 	ERR_FAIL_NULL_V(material->shader, RSE::CULL_MODE_DISABLED);
+ 	if (material->shader->type == ShaderType::SHADER_TYPE_3D && material->shader->data) {
+-		RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *sd_clustered = dynamic_cast<RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *>(material->shader->data);
+-		if (sd_clustered) {
+-			return (RSE::CullMode)sd_clustered->cull_mode;
+-		}
+-
+ 		RendererSceneRenderImplementation::SceneShaderForwardMobile::ShaderData *sd_mobile = dynamic_cast<RendererSceneRenderImplementation::SceneShaderForwardMobile::ShaderData *>(material->shader->data);
+ 		if (sd_mobile) {
+ 			return (RSE::CullMode)sd_mobile->cull_mode;
