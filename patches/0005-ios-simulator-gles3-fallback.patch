@@ -1,0 +1,37 @@
+# Automatically fall back to OpenGL ES 3 (gl_compatibility) when the iOS
+# binary has GLES3 enabled without any RenderingDevice backend (e.g. the
+# ios-arm64-simulator slice), and check the active runtime rendering method in
+# GDTOpenGLLayer instead of only the static ProjectSettings value.
+diff --git a/drivers/apple_embedded/display_server_apple_embedded.mm b/drivers/apple_embedded/display_server_apple_embedded.mm
+index ab0b6f4..7e21d92 100644
+--- a/drivers/apple_embedded/display_server_apple_embedded.mm
++++ b/drivers/apple_embedded/display_server_apple_embedded.mm
+@@ -158,6 +158,15 @@ DisplayServerAppleEmbedded::DisplayServerAppleEmbedded(const String &p_rendering
+ 	}
+ #endif
+ 
++#if defined(GLES3_ENABLED) && !defined(RD_ENABLED)
++	if (rendering_driver != "opengl3") {
++		WARN_PRINT(vformat("Rendering driver '%s' is not available in this build, switching to OpenGL 3.", rendering_driver));
++		rendering_driver = "opengl3";
++		OS::get_singleton()->set_current_rendering_method("gl_compatibility", OS::RENDERING_SOURCE_FALLBACK);
++		OS::get_singleton()->set_current_rendering_driver_name(rendering_driver, OS::RENDERING_SOURCE_FALLBACK);
++	}
++#endif
++
+ #if defined(GLES3_ENABLED)
+ 	if (rendering_driver == "opengl3") {
+ 		CALayer *layer = [GDTAppDelegateService.viewController.godotView initializeRenderingForDriver:@"opengl3"];
+diff --git a/platform/ios/display_layer_ios.mm b/platform/ios/display_layer_ios.mm
+index 9f890e7..3b4c1a8 100644
+--- a/platform/ios/display_layer_ios.mm
++++ b/platform/ios/display_layer_ios.mm
+@@ -87,7 +87,7 @@ @implementation GDTOpenGLLayer {
+ 			nil];
+ 
+ 	// Create GL ES 3 context
+-	if (GLOBAL_GET("rendering/renderer/rendering_method") == "gl_compatibility") {
++	if (OS::get_singleton()->get_current_rendering_method() == "gl_compatibility" || GLOBAL_GET("rendering/renderer/rendering_method") == "gl_compatibility") {
+ 		context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+ 		NSLog(@"Setting up an OpenGL ES 3.0 context.");
+ 		if (!context) {

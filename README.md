@@ -4,7 +4,9 @@ Automated, reproducible GitHub Actions builds of stripped **Godot `4.7.2-stable`
 
 ## What's Customized
 
-- **Single rendering backend:** Metal only (`metal=yes`, `vulkan=no`, `opengl3=no`), with `$moltenvk_*` placeholders removed from `godot_apple_embedded.xcodeproj/project.pbxproj` and no `MoltenVK.xcframework` bundled.
+- **Dual-slice `ios-arm64` + `ios-arm64-simulator` packaging:**
+  - **Device slice (`ios-arm64`):** Metal only (`metal=yes`, `vulkan=no`, `opengl3=no`), with `$moltenvk_*` placeholders removed from `godot_apple_embedded.xcodeproj/project.pbxproj` and no `MoltenVK.xcframework` bundled (zero impact on App Store `.ipa` size).
+  - **Simulator slice (`ios-arm64-simulator`):** OpenGL ES 3 (`simulator=yes`, `metal=no`, `vulkan=no`, `opengl3=yes`) so Apple Silicon macOS and Xcode Cloud runners can compile and run iOS Simulator XCUITest suites without modifying the project's Mobile Metal renderer setting.
 - **Aggressive static stripping (`custom.py` + `custom.build`):**
   - `optimize=custom` with `-Oz` + `SIZE_EXTRA`, `lto=none` (standard Mach-O objects for full cross-Xcode portability and fast Xcode linking)
   - Disabled subsystems: 2D/3D physics, 2D/3D navigation, XR, SDL3 gamepad driver, AccessKit, advanced desktop GUI controls, `minizip`, `brotli`, `override.cfg` (`deprecated=yes` is intentionally retained for full API/ABI parity with official Godot builds at negligible binary size cost)
@@ -15,8 +17,9 @@ Automated, reproducible GitHub Actions builds of stripped **Godot `4.7.2-stable`
   2. `0002-ios-loading-overlay-order.patch` — Inserts `GDTMetalLayer` at z-index `0` beneath `godotLoadingOverlay` and defers overlay removal until after the first native-scale frame presents (~34 ms after `drawView`), eliminating `@2x` storyboard-to-splash scale jumps without ObjC runtime swizzles.
   3. `0003-text-server-fb-cjk-line-breaks.patch` — Inserts zero-width virtual soft-break glyphs (`GRAPHEME_IS_BREAK_SOFT | GRAPHEME_IS_VIRTUAL | GRAPHEME_IS_SPACE`) with basic kinsoku rules in `TextServerFallback::_shaped_text_update_breaks()`, enabling proper CJK wrapping in mixed-script lines without bundling ICU.
   4. `0004-ios-mobile-renderer-only.patch` — Strips the Forward+ Clustered renderer, AMD FSR2, FSR1, SMAA, BokehDOF, SSEffects, TAA, and Forward+-only GI/VolumetricFog RD shaders so only the Forward Mobile Metal pipeline is linked.
+  5. `0005-ios-simulator-gles3-fallback.patch` — Automatically switches `DisplayServerAppleEmbedded` to `opengl3` / `gl_compatibility` when compiled with `GLES3_ENABLED` and no `RD_ENABLED` (the iOS Simulator slice), and checks `OS::get_singleton()->get_current_rendering_method()` in `GDTOpenGLLayer` so the EAGL 3.0 context initializes cleanly even when `project.godot` targets `mobile`.
 - **Lightweight line-table DWARF symbols:** Built with `-gdwarf-4 -gline-tables-only -ffile-prefix-map=...` so Xcode Archive emits symbolicated C++ engine frames (function name, relative path, line number) into `.xcarchive/dSYMs/*.dSYM` without bloating `.ipa` or `ios.zip`.
-- **Clean single-slice `ios-arm64` packaging:** Ships both `libgodot.ios.release.xcframework` and `libgodot.ios.debug.xcframework` (device `arm64` only, regenerated with `xcodebuild -create-xcframework`), omitting unused simulator/visionOS/camera slices.
+- **Clean dual-slice xcframeworks:** Ships both `libgodot.ios.release.xcframework` and `libgodot.ios.debug.xcframework` (`ios-arm64` + `ios-arm64-simulator`, assembled with `xcodebuild -create-xcframework`), omitting unused `x86_64`/visionOS/camera slices.
 
 ## Triggering a Build
 

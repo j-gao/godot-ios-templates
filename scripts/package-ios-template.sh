@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Package custom arm64 iOS static libraries into a Godot 4.7+ `ios.zip` export
-# template (Metal-only, no MoltenVK, single ios-arm64 xcframework slices).
+# template (Metal-only Forward Mobile for device `ios-arm64`, plus optional
+# OpenGL ES 3 `ios-arm64-simulator` slices for Xcode / Xcode Cloud simulator
+# XCUITest runs; no MoltenVK).
 #
 # Usage:
-#   scripts/package-ios-template.sh <godot_src_dir> <release_lib_or_xcframework> <debug_lib_or_xcframework> <output_dir> <template_version>
+#   scripts/package-ios-template.sh <godot_src_dir> <release_lib> <debug_lib> <output_dir> <template_version> [sim_release_lib] [sim_debug_lib]
 set -euo pipefail
 
-if [[ $# -ne 5 ]]; then
-  echo "usage: $0 <godot_src_dir> <release_lib_or_xcframework> <debug_lib_or_xcframework> <output_dir> <template_version>" >&2
+if [[ $# -ne 5 && $# -ne 7 ]]; then
+  echo "usage: $0 <godot_src_dir> <release_lib> <debug_lib> <output_dir> <template_version> [sim_release_lib] [sim_debug_lib]" >&2
   exit 2
 fi
 
@@ -16,18 +18,26 @@ RELEASE_LIB="$2"
 DEBUG_LIB="$3"
 OUT_DIR="$4"
 TEMPLATE_VERSION="$5"
+SIM_RELEASE_LIB="${6:-}"
+SIM_DEBUG_LIB="${7:-}"
 
 if [[ ! -d "$GODOT_SRC/misc/dist/apple_embedded_xcode" ]]; then
   echo "error: $GODOT_SRC/misc/dist/apple_embedded_xcode not found" >&2
   exit 1
 fi
-if [[ ! -e "$RELEASE_LIB" ]]; then
-  echo "error: release library/xcframework not found: $RELEASE_LIB" >&2
-  exit 1
-fi
-if [[ ! -e "$DEBUG_LIB" ]]; then
-  echo "error: debug library/xcframework not found: $DEBUG_LIB" >&2
-  exit 1
+for required in "$RELEASE_LIB" "$DEBUG_LIB"; do
+  if [[ ! -e "$required" ]]; then
+    echo "error: device library/xcframework not found: $required" >&2
+    exit 1
+  fi
+done
+if [[ -n "$SIM_RELEASE_LIB" ]]; then
+  for required in "$SIM_RELEASE_LIB" "$SIM_DEBUG_LIB"; do
+    if [[ ! -f "$required" ]]; then
+      echo "error: simulator static library not found: $required" >&2
+      exit 1
+    fi
+  done
 fi
 
 mkdir -p "$OUT_DIR"
@@ -46,24 +56,30 @@ rm -rf \
   "$STAGE"/libgodot.ios.release.xcframework \
   "$STAGE"/libgodot.ios.debug.xcframework
 
-# Install clean single-slice (ios-arm64) xcframeworks named `libgodot.a`.
+# Install clean xcframeworks named `libgodot.a` with `ios-arm64` device slice
+# and optional `ios-arm64-simulator` slice.
 install_xcframework() {
-  local src="$1"
-  local dest="$2"
-  local tmp_subdir="$3"
-  if [[ -d "$src" ]]; then
-    cp -R "$src" "$dest"
-  else
-    mkdir -p "$WORK_DIR/$tmp_subdir"
-    cp "$src" "$WORK_DIR/$tmp_subdir/libgodot.a"
-    xcodebuild -create-xcframework \
-      -library "$WORK_DIR/$tmp_subdir/libgodot.a" \
-      -output "$dest"
+  local device_src="$1"
+  local sim_src="$2"
+  local dest="$3"
+  local tmp_subdir="$4"
+  if [[ -d "$device_src" ]]; then
+    cp -R "$device_src" "$dest"
+    return
   fi
+  mkdir -p "$WORK_DIR/${tmp_subdir}_device"
+  cp "$device_src" "$WORK_DIR/${tmp_subdir}_device/libgodot.a"
+  local args=(-library "$WORK_DIR/${tmp_subdir}_device/libgodot.a")
+  if [[ -n "$sim_src" ]]; then
+    mkdir -p "$WORK_DIR/${tmp_subdir}_sim"
+    cp "$sim_src" "$WORK_DIR/${tmp_subdir}_sim/libgodot.a"
+    args+=(-library "$WORK_DIR/${tmp_subdir}_sim/libgodot.a")
+  fi
+  xcodebuild -create-xcframework "${args[@]}" -output "$dest"
 }
 
-install_xcframework "$RELEASE_LIB" "$STAGE/libgodot.ios.release.xcframework" rel
-install_xcframework "$DEBUG_LIB" "$STAGE/libgodot.ios.debug.xcframework" dbg
+install_xcframework "$RELEASE_LIB" "$SIM_RELEASE_LIB" "$STAGE/libgodot.ios.release.xcframework" rel
+install_xcframework "$DEBUG_LIB" "$SIM_DEBUG_LIB" "$STAGE/libgodot.ios.debug.xcframework" dbg
 
 # Strip the 4 unconditional $moltenvk_* placeholders from the template project
 # because this template is compiled with vulkan=no and ships no MoltenVK.xcframework.
